@@ -1,3 +1,4 @@
+import { composeProtectedMotion } from './protected-motion.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -68,6 +69,14 @@ export async function renderQuickReel(payload, directory, download, localFiles=n
     await Promise.all([fs.copyFile(localFiles.clip,clip),fs.copyFile(localFiles.voice,voice),fs.copyFile(localFiles.music,music)]);
   } else {
     await Promise.all([download(payload.clip_url,clip),download(payload.voice_url,voice),download(payload.music_url,music)]);
+  }
+  if (payload.layers) {
+    const original=path.join(directory,'original.jpg');
+    if(localFiles?.original)await fs.copyFile(localFiles.original,original);
+    else await download(payload.original_url,original);
+    const protectedClip=path.join(directory,'protected-clip.mp4');
+    await composeProtectedMotion(clip,original,protectedClip,payload.layers,directory);
+    await fs.rename(protectedClip,clip);
   }
   const voiceDuration=Number(await command('ffprobe',['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',voice]));
   const factor=Math.max(1,voiceDuration/11.7);

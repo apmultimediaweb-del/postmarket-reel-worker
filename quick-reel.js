@@ -42,6 +42,7 @@ export const videoRapido=task({name:'videoRapido',plan:'standard',timeoutSeconds
   const startedAt=Date.now();
   if(!Number.isInteger(payload?.reel_id)||payload.reel_id<1)throw new Error('invalid_attempt');
   for(const key of ['callback_url','clip_url','voice_url','music_url'])mediaUrl(payload[key]);
+  if(payload.layers)mediaUrl(payload.original_url);
   if(typeof payload.cta!=='string'||typeof payload.brand!=='string')throw new Error('invalid_text');
   const directory=await fs.mkdtemp(path.join(os.tmpdir(),'pm-quick-'));
   let output;
