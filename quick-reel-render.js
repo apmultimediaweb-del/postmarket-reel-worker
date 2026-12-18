@@ -1,4 +1,5 @@
 import { composeProtectedMotion } from './protected-motion.js';
+import { requireCreativeMotion } from './creative-motion.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -78,6 +79,7 @@ export async function renderQuickReel(payload, directory, download, localFiles=n
     await composeProtectedMotion(clip,original,protectedClip,payload.layers,directory);
     await fs.rename(protectedClip,clip);
   }
+  if (payload.creative_scene === true) await requireCreativeMotion(clip);
   const voiceDuration=Number(await command('ffprobe',['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',voice]));
   const factor=Math.max(1,voiceDuration/11.7);
   if(!Number.isFinite(factor)||factor>1.45)throw new Error('voice_too_long');
