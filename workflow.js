@@ -121,11 +121,14 @@ async function render(payload, directory) {
   const extension = payload.type === 'images' ? '.jpg' : '.mp4';
   const inputs = [];
   const count = payload.assets.length;
-  const targetDuration = Math.max(5, Math.min(15, Number(payload.target_duration || 14)));
+  const preserveFrame = payload.preserve_frame === true;
+  const targetDuration = preserveFrame ? 15 : Math.max(5, Math.min(15, Number(payload.target_duration || 14)));
+  if (preserveFrame && (count !== 3 || payload.output_format !== '9:16')) throw new Error('invalid_protected_reel');
   const transitionDuration = count > 6 ? 0.28 : count > 3 ? 0.35 : 0.5;
-  const clipDuration = (targetDuration + transitionDuration * (count - 1)) / count;
   const fps = 30;
-  const frames = Math.max(fps, Math.round(clipDuration * fps));
+  const transitionFrames = Math.round(transitionDuration * fps);
+  const frames = Math.max(fps, Math.round((targetDuration * fps + transitionFrames * (count - 1)) / count));
+  const clipDuration = preserveFrame ? frames / fps : (targetDuration + transitionDuration * (count - 1)) / count;
   const lastFrame = Math.max(1, frames - 1);
   const formats = {
     '9:16': [720, 1280],
@@ -151,10 +154,18 @@ async function render(payload, directory) {
 
   const clips = [];
   const direction = directionPlan(payload.style, count);
+  if (preserveFrame) {
+    // Full-frame typography must remain inside the canvas even during transitions.
+    const safeTransitions = {elegante: ['fade', 'dissolve'], dinamico: ['dissolve', 'fade'], cinematografico: ['fadeblack', 'fade']};
+    direction.transitions = safeTransitions[payload.style] || ['fade', 'dissolve'];
+  }
+  const fullFrame = `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=0x101522,setsar=1,fps=${fps}`;
   for (let index = 0; index < count; index++) {
     const clip = path.join(directory, `clip-${index + 1}.mp4`);
     clips.push(clip);
-    const filter = payload.type === 'images'
+    const filter = preserveFrame
+      ? `${fullFrame},${payload.type === 'videos' ? `tpad=stop_mode=clone:stop_duration=${clipDuration.toFixed(3)},` : ''}trim=end_frame=${frames},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p`
+      : payload.type === 'images'
       ? `scale=${motionWidth}:${motionHeight}:force_original_aspect_ratio=increase:flags=lanczos,crop=${motionWidth}:${motionHeight},${direction.movements[index].replaceAll('124', String(lastFrame))}:d=${frames}:s=${width}x${height}:fps=${fps},setsar=1,settb=AVTB,format=yuv420p`
       : `trim=0:${clipDuration.toFixed(3)},setpts=PTS-STARTPTS,scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${width}:${height},fps=${fps},setsar=1,settb=AVTB,format=yuv420p`;
     const args = ['-y'];
@@ -171,7 +182,7 @@ async function render(payload, directory) {
   let previous = '0:v';
   for (let index = 1; index < count; index++) {
     const outputLabel = index === count - 1 ? 'vout' : `x${index}`;
-    const offset = index * (clipDuration - transitionDuration);
+    const offset = preserveFrame ? index * (frames - transitionFrames) / fps : index * (clipDuration - transitionDuration);
     joins.push(`[${previous}][${index}:v]xfade=transition=${direction.transitions[index - 1]}:duration=${transitionDuration.toFixed(3)}:offset=${offset.toFixed(3)}[${outputLabel}]`);
     previous = outputLabel;
   }
@@ -186,6 +197,13 @@ async function render(payload, directory) {
   if (music) {
     const fadeOutStart = Math.max(0, targetDuration - 0.7);
     await run(['-y', '-i', silent, '-stream_loop', '-1', '-i', music, '-filter_complex', `[1:a:0]volume=0.12,atrim=duration=${targetDuration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.35,afade=t=out:st=${fadeOutStart}:d=0.7[aout]`, '-map', '0:v:0', '-map', '[aout]', '-map_metadata', '-1', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-shortest', '-movflags', '+faststart', output]);
+  }
+  if (preserveFrame) {
+    const probe = JSON.parse(await runOutput('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,width,height,nb_frames', '-of', 'json', output]));
+    const video = probe.streams.find(stream => stream.codec_type === 'video');
+    if (!video || video.width !== width || video.height !== height || Number(video.nb_frames) !== targetDuration * fps || Math.abs(Number(probe.format.duration) - targetDuration) > 0.035) {
+      throw new Error('protected_reel_duration_or_format_invalid');
+    }
   }
   return output;
 }
