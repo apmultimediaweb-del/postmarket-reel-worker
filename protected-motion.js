@@ -29,6 +29,27 @@ export function maskPixels(plan,kind,w,h) {
   }
   return pixels;
 }
+// Preserve each text or logo rectangle exactly in its core and blend only
+// its surrounding pixels. The animated clip remains a single continuous shot.
+export function protectionMask(plan,w,h) {
+  const pixels=Buffer.alloc(w*h);
+  const margin=6,feather=30;
+  for(const [x,y,width,height] of plan.protected) {
+    const left=x-margin,right=x+width+margin,top=y-margin,bottom=y+height+margin;
+    for(let py=Math.max(0,Math.floor((top-feather)*h/1000));py<Math.min(h,Math.ceil((bottom+feather)*h/1000));py++) {
+      const ny=(py+.5)*1000/h;
+      for(let px=Math.max(0,Math.floor((left-feather)*w/1000));px<Math.min(w,Math.ceil((right+feather)*w/1000));px++) {
+        const nx=(px+.5)*1000/w;
+        const distance=Math.hypot(Math.max(left-nx,0,nx-right),Math.max(top-ny,0,ny-bottom));
+        const t=Math.max(0,Math.min(1,distance/feather));
+        const alpha=Math.round(255*(1-t*t*(3-2*t)));
+        const index=py*w+px;
+        pixels[index]=Math.max(pixels[index],alpha);
+      }
+    }
+  }
+  return pixels;
+}
 function run(binary,args,binaryOutput=false) {
   return new Promise((resolve,reject)=>{
     const child=spawn(binary,args,{stdio:['ignore','pipe','pipe']});let chunks=[],size=0,error='';
@@ -62,25 +83,24 @@ export async function activeStart(clip,plan,duration) {
   return Math.max(0,found.t);
 }
 
-/** Original remains the base. Only the two approved masks can change pixels. */
+/** Render the whole animated shot. Restore only protected original details. */
 export async function composeProtectedMotion(clip,original,output,rawPlan,directory) {
   const plan=validateLayers(rawPlan);
   const duration=Number(await run('ffprobe',['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',clip]));
   if(!Number.isFinite(duration)||duration<3||duration>60)throw new Error('invalid_layer_clip_duration');
   const start=await activeStart(clip,plan,duration),end=Math.min(duration,12);
   const ratio=12/(end-start);
-  const masks=[];
-  for(const kind of ['subjects','background']) {
-    const file=path.join(directory,`${kind}.pgm`);
-    await fs.writeFile(file,Buffer.concat([Buffer.from('P5\n1080 1920\n255\n'),maskPixels(plan,kind,1080,1920)]));masks.push(file);
+  const animated=`[0:v]trim=start=${start}:end=${end},setpts=(PTS-STARTPTS)*${ratio},scale=1080:1920,setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=1`;
+  const args=['-y','-i',clip];
+  let filter=animated+',format=yuv420p[v]';
+  if(plan.protected.length) {
+    const mask=path.join(directory,'protected-soft.pgm');
+    await fs.writeFile(mask,Buffer.concat([Buffer.from('P5\n1080 1920\n255\n'),protectionMask(plan,1080,1920)]));
+    args.push('-loop','1','-i',original,'-loop','1','-i',mask);
+    filter=animated+',format=gbrp[animated];[1:v]scale=1080:1920,setsar=1,fps=30,format=gbrp[original];'+
+      '[2:v]format=gbrp[mask];[animated][original][mask]maskedmerge,format=yuv420p[v]';
   }
-  // No transform touches the original canvas. Pulse is confined to approved decoration.
-  const filter=`[0:v]trim=start=${start}:end=${end},setpts=(PTS-STARTPTS)*${ratio},scale=1080:1920,setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=1,format=gbrp[subject];`+
-    `[1:v]scale=1080:1920,setsar=1,fps=30,format=gbrp,split=2[base][decor];`+
-    `[decor]eq=brightness='0.035*sin(2*PI*t/1.6)':eval=frame,format=gbrp[light];`+
-    `[2:v]format=gbrp[sm];[3:v]format=gbrp[bm];`+
-    `[base][subject][sm]maskedmerge[mid];[mid][light][bm]maskedmerge,format=yuv420p[v]`;
-  await run('ffmpeg',['-y','-i',clip,'-loop','1','-i',original,'-loop','1','-i',masks[0],'-loop','1','-i',masks[1],'-filter_complex_threads','1','-filter_complex',filter,'-map','[v]','-an','-t','12','-c:v','libx264','-preset','veryfast','-crf','18','-threads','2','-movflags','+faststart',output]);
+  await run('ffmpeg',[...args,'-filter_complex_threads','1','-filter_complex',filter,'-map','[v]','-an','-t','12','-c:v','libx264','-preset','veryfast','-crf','18','-threads','2','-movflags','+faststart',output]);
   await fs.writeFile(path.join(directory,'motion-validation.json'),JSON.stringify({start,duration,protected_regions:plan.protected.length,subjects:plan.subjects.length,background:plan.background.length}));
   return output;
 }
