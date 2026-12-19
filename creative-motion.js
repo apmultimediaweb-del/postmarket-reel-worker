@@ -47,10 +47,23 @@ function align(a,b) {
   for(let y=-.75;y<=.75;y+=.25)for(let x=-.75;x<=.75;x+=.25)consider(dx+x,dy+y);
   return best;
 }
-export async function inspectCreativeMotion(clip) {
+function containsHorizontalBars(frame) {
+  const flatDark = row => {
+    const pixels = frame.subarray(row * WIDTH, (row + 1) * WIDTH);
+    return Math.max(...pixels) <= 48 && Math.max(...pixels) - Math.min(...pixels) <= 8;
+  };
+  let top = 0, bottom = 0;
+  while (top < HEIGHT / 2 && flatDark(top)) top++;
+  while (bottom < HEIGHT / 2 && flatDark(HEIGHT - bottom - 1)) bottom++;
+  return top >= 18 && bottom >= 18;
+}
+export async function inspectCreativeMotion(clip, {nativeScene = false} = {}) {
   const raw=await decodeSamples(clip);
   const frames=Math.floor(raw.length/SIZE);
   if(frames<20) throw new Error('creative_motion_too_short');
+  if (nativeScene && [0, Math.floor(frames / 2), frames - 1].every(f => containsHorizontalBars(raw.subarray(f * SIZE, (f + 1) * SIZE)))) {
+    throw new Error('creative_scene_letterboxed');
+  }
   const coverage=[];
   for(let f=3;f<frames;f+=3) {
     const a=raw.subarray((f-3)*SIZE,(f-2)*SIZE),b=raw.subarray(f*SIZE,(f+1)*SIZE);
@@ -67,8 +80,8 @@ export async function inspectCreativeMotion(clip) {
   const sustained=coverage.filter(value=>value>=0.08).length/coverage.length;
   return {sustained, peak:Math.max(...coverage), coverage};
 }
-export async function requireCreativeMotion(clip) {
-  const metrics=await inspectCreativeMotion(clip);
+export async function requireCreativeMotion(clip, options) {
+  const metrics=await inspectCreativeMotion(clip, options);
   if(metrics.sustained<0.5) throw new Error('creative_subject_motion_insufficient');
   return metrics;
 }
